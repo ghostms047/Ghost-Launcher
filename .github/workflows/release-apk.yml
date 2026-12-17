@@ -38,6 +38,19 @@ jobs:
           echo "Project root: $ROOT"
           find "$ROOT" -maxdepth 3 -type f \( -name 'gradlew' -o -name 'gradle-wrapper.properties' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print
 
+      - name: Normalize Android vector assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          SVG="$PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
+          if [[ -f "$SVG" ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq librsvg2-bin
+            rsvg-convert "$SVG" -o "${SVG%.svg}.png"
+            rm -f "$SVG"
+            echo "Converted invalid SVG Android resource to PNG"
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
