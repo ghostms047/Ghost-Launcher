@@ -48,6 +48,35 @@ jobs:
             head -c 120 "$SVG" || true
           fi
 
+      - name: Apply source compatibility fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACK="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/PackManager.kt"
+          WEATHER="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/Weather.kt"
+          HOME="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/home/HomeScreen.kt"
+          APPPOP="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/overlays/AppPopup.kt"
+          python3 - "$PACK" "$WEATHER" "$HOME" "$APPPOP" <<'PY'
+          from pathlib import Path
+          import sys
+          pack, weather, home, apppop = map(Path, sys.argv[1:])
+          s=pack.read_text()
+          s=s.replace('private fun loadTheme(packId: String): ThemeDefinition? = try {', 'private fun loadTheme(packId: String): ThemeDefinition? {\n        return try {')
+          s=s.replace('    } catch (_: Exception) { null }\n\n    fun themeId', '        } catch (_: Exception) { null }\n    }\n\n    fun themeId', 1)
+          pack.write_text(s)
+          s=weather.read_text()
+          s=s.replace('fun decode(s: String): WeatherData? = try {', 'fun decode(s: String): WeatherData? {\n            return try {')
+          s=s.replace('        } catch (_: Exception) { null }\n    }\n}', '            } catch (_: Exception) { null }\n        }\n    }\n}', 1)
+          weather.write_text(s)
+          s=home.read_text()
+          s=s.replace('import androidx.compose.foundation.layout.systemGestureExclusion\n','')
+          s=s.replace('                    .systemGestureExclusion(),', '                    ,')
+          home.write_text(s)
+          s=apppop.read_text()
+          s=s.replace('estimatedHeight = 6 * 48.dp + 12.dp', 'estimatedHeight = 300.dp')
+          apppop.write_text(s)
+          PY
+
       - name: Normalize SVG logo for Android resources
         shell: bash
         run: |
