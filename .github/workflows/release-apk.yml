@@ -45,6 +45,21 @@ jobs:
         with:
           gradle-version: 8.10.2
 
+      - name: Configure Gradle plugin repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ghost-repositories.gradle" <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
       - name: Unit tests (core logic)
         working-directory: ${{ env.GHOST_PROJECT_ROOT }}
         run: gradle :app:testDebugUnitTest --stacktrace
