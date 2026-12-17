@@ -51,10 +51,7 @@ jobs:
           set -euo pipefail
           : "${ANDROID_HOME:?ANDROID_HOME is not set on the GitHub runner}"
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "ERROR: sdkmanager not found under $ANDROID_HOME/cmdline-tools"
-            exit 1
-          fi
+          [[ -n "$SDKMANAGER" ]] || { echo "ERROR: sdkmanager not found"; exit 1; }
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
@@ -65,7 +62,7 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_ROOT"
           COMPILE_SDK="$(grep -RhoE 'compileSdk(Version)?[[:space:]]*[=:]?[[:space:]]*[0-9]+' . --include='*.gradle' --include='*.gradle.kts' | grep -Eo '[0-9]+' | tail -1 || true)"
-          if [[ -z "$COMPILE_SDK" ]]; then COMPILE_SDK=35; fi
+          [[ -n "$COMPILE_SDK" ]] || COMPILE_SDK=35
           echo "COMPILE_SDK=$COMPILE_SDK" >> "$GITHUB_ENV"
           echo "Detected compileSdk=$COMPILE_SDK"
 
@@ -74,6 +71,21 @@ jobs:
         run: |
           set -euo pipefail
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0"
+
+      - name: Prepare Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_ROOT"
+          if [[ -f ./gradlew ]]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "No Gradle wrapper in archive; using installed Gradle."
+            command -v gradle || { echo "ERROR: system Gradle is unavailable"; exit 1; }
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
+          "$GRADLE_CMD" --version
 
       - name: Validate persistent signing secrets
         shell: bash
@@ -123,8 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace tasks
+          "$GRADLE_CMD" --no-daemon --stacktrace tasks
 
       - name: Build signed release APK
         shell: bash
@@ -133,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
-          ./gradlew --no-daemon --stacktrace --init-script "$RUNNER_TEMP/ghost-signing/signing.init.gradle" \
+          "$GRADLE_CMD" --no-daemon --stacktrace --init-script "$RUNNER_TEMP/ghost-signing/signing.init.gradle" \
             -PGHOST_SIGNING_STORE="$SIGNING_STORE" \
             -PGHOST_SIGNING_STORE_PASSWORD="$SIGNING_STORE_PASSWORD" \
             -PGHOST_SIGNING_KEY_ALIAS="$SIGNING_KEY_ALIAS" \
@@ -145,9 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           APK="$(find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/release/*.apk' ! -name '*-unsigned.apk' | head -1)"
-          if [[ -z "$APK" ]]; then
-            APK="$(find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/release/*.apk' | head -1)"
-          fi
+          [[ -n "$APK" ]] || APK="$(find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/release/*.apk' | head -1)"
           [[ -n "$APK" ]] || { echo 'ERROR: No release APK was produced'; exit 1; }
           mkdir -p dist
           cp "$APK" dist/Ghost-Launcher-release.apk
