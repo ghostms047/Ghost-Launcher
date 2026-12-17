@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Extract, test and build signed APK
+    name: Clean release APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -37,7 +37,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "platforms;android-34" "build-tools;35.0.0" "build-tools;34.0.0"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
           yes | sdkmanager --licenses >/dev/null || true
 
       - name: Extract source archive
@@ -49,16 +49,11 @@ jobs:
           mkdir -p extracted
           unzip -q GhostLauncher-source.zip -d extracted
           SETTINGS_FILE="$(find extracted -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::No Gradle settings file was found inside GhostLauncher-source.zip"
-            find extracted -maxdepth 5 -type f | sort | head -250
-            exit 1
-          fi
+          test -n "$SETTINGS_FILE"
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Gradle project: $PROJECT_DIR"
 
-      - name: Prepare Gradle and cache dependencies
+      - name: Prepare Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
@@ -75,38 +70,49 @@ jobs:
             echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
           fi
 
-      - name: Verify Gradle project
+      - name: Audit Android manifest and application ID
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          "$GRADLE_CMD" --version
-          "$GRADLE_CMD" tasks --all --no-daemon
+          grep -q 'applicationId = "app.ghost.launcher"' app/build.gradle.kts
+          ! grep -q applicationIdSuffix app/build.gradle.kts
+          ! grep -q REQUEST_DELETE_PACKAGES app/src/main/AndroidManifest.xml
+          ! grep -q PACKAGE_USAGE_STATS app/src/main/AndroidManifest.xml
+          ! grep -q BIND_ACCESSIBILITY_SERVICE app/src/main/AndroidManifest.xml
+          ! grep -q BIND_NOTIFICATION_LISTENER_SERVICE app/src/main/AndroidManifest.xml
 
       - name: Run unit tests
         working-directory: ${{ env.PROJECT_DIR }}
         run: "$GRADLE_CMD test --no-daemon --stacktrace"
 
-      - name: Build debug APK
+      - name: Clean build
         working-directory: ${{ env.PROJECT_DIR }}
-        run: "$GRADLE_CMD assembleDebug --no-daemon --stacktrace"
+        run: "$GRADLE_CMD clean --no-daemon"
 
-      - name: Verify signed APK
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: "$GRADLE_CMD assembleRelease --no-daemon --stacktrace"
+
+      - name: Verify APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          mapfile -t APKS < <(find . -type f -path "*/build/outputs/apk/*.apk" | sort)
-          [ "${#APKS[@]}" -gt 0 ] || { echo "::error::No APK produced"; exit 1; }
+          APK="$(find . -type f -path "*/build/outputs/apk/release/*.apk" -print -quit)"
+          test -n "$APK"
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          for apk in "${APKS[@]}"; do
-            cp "$apk" "$GITHUB_WORKSPACE/artifacts/"
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
-          done
+          cp "$APK" "$GITHUB_WORKSPACE/artifacts/Ghost-Launcher.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee "$GITHUB_WORKSPACE/apk-badging.txt"
+          grep -q "package: name='app.ghost.launcher'" "$GITHUB_WORKSPACE/apk-badging.txt"
+          ! grep -q app.ghost.launcher.debug "$GITHUB_WORKSPACE/apk-badging.txt"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ghost-Launcher-debug-apk-${{ github.sha }}
-          path: artifacts/*.apk
+          name: Ghost-Launcher-release-${{ github.sha }}
+          path: |
+            artifacts/Ghost-Launcher.apk
+            apk-badging.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -114,8 +120,8 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Ghost Launcher"
-            echo "- Commit: \`${GITHUB_SHA}\`"
-            echo "- Source: \`GhostLauncher-source.zip\`"
-            echo "- APK: uploaded as a workflow artifact when successful"
+            echo "## Ghost Launcher clean release"
+            echo "- Application ID: app.ghost.launcher"
+            echo "- APK: Ghost-Launcher.apk"
+            echo "- Special-access launcher services: removed from install profile"
           } >> "$GITHUB_STEP_SUMMARY"
