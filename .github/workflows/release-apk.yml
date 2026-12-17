@@ -218,6 +218,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
+          export GHOST_KEYSTORE_FILE="$SIGNING_STORE"
+          export GHOST_KEYSTORE_PASSWORD="$SIGNING_STORE_PASSWORD"
+          export GHOST_KEY_ALIAS="$SIGNING_KEY_ALIAS"
+          export GHOST_KEY_PASSWORD="$SIGNING_KEY_PASSWORD"
           "$GRADLE_CMD" --no-daemon --stacktrace --init-script "$RUNNER_TEMP/ghost-signing/signing.init.gradle" \
             -PGHOST_SIGNING_STORE="$SIGNING_STORE" \
             -PGHOST_SIGNING_STORE_PASSWORD="$SIGNING_STORE_PASSWORD" \
