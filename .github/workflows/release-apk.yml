@@ -32,17 +32,30 @@ jobs:
           echo "GHOST_PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
           echo "Project root: $ROOT"
 
+      - name: Normalize SVG logo for Android resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          SVG="$GHOST_PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
+          PNG="$GHOST_PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.png"
+          if [ -f "$SVG" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq librsvg2-bin
+            rsvg-convert -o "$PNG" "$SVG"
+            rm "$SVG"
+            test -s "$PNG"
+            echo "Converted launcher logo to PNG."
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # Installs the platform + build-tools the project needs and accepts licenses.
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      # No gradle wrapper is committed, so use a pinned Gradle directly (AGP 8.7 needs Gradle >= 8.9).
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
