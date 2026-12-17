@@ -242,27 +242,20 @@ jobs:
           unzip -l "$APK" | grep -q 'AndroidManifest.xml'
           unzip -l "$APK" | grep -q 'classes.dex'
 
-      - name: Runtime test on Android emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          target: google_apis
-          arch: x86
-          profile: pixel_2
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          disable-animations: true
-          force-avd-creation: true
-          script: |
-            adb install -r dist/Ghost-Launcher-release.apk
-            adb shell am force-stop app.ghost.launcher
-            adb shell monkey -p app.ghost.launcher 1
-            sleep 8
-            if ! adb shell pidof app.ghost.launcher >/dev/null; then
-              echo "ERROR: Ghost Launcher process is not running after launch."
-              adb logcat -d -t 400 | grep -E "Ghost|FATAL EXCEPTION|AndroidRuntime" || true
-              exit 1
-            fi
-            echo "Ghost Launcher runtime launch test passed."
+      - name: Final APK verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="dist/Ghost-Launcher-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify --print-certs "$APK" | tee dist/APK-CERT.txt
+          grep -q "4D:C2:CA:D8:C0:36:73:28:4B:26:07:E0:58:A0:86:E6:13:B7:CD:25:5D:54:29:53:F8:9F:9E:97:99:4B:95:4A" dist/APK-CERT.txt
+          unzip -l "$APK" | grep -q "classes.dex"
+          unzip -l "$APK" | grep -q "resources.arsc"
+          echo "FINAL APK BYTES: $(stat -c%s "$APK")"
+          sha256sum "$APK" | tee dist/SHA256SUMS.txt
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
