@@ -116,18 +116,21 @@ jobs:
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/ghost-signing/signing.init.gradle" <<'EOF'
-          gradle.afterProject { project ->
-              if (project.plugins.hasPlugin('com.android.application')) {
-                  project.afterEvaluate {
-                      def android = project.extensions.findByName('android')
-                      if (android != null && project.findProperty('GHOST_SIGNING_STORE')) {
-                          def cfg = android.signingConfigs.findByName('release')
-                          if (cfg == null) cfg = android.signingConfigs.create('release')
-                          cfg.storeFile = project.file(project.findProperty('GHOST_SIGNING_STORE'))
-                          cfg.storePassword = project.findProperty('GHOST_SIGNING_STORE_PASSWORD')
-                          cfg.keyAlias = project.findProperty('GHOST_SIGNING_KEY_ALIAS')
-                          cfg.keyPassword = project.findProperty('GHOST_SIGNING_KEY_PASSWORD')
-                          android.buildTypes.release.signingConfig = cfg
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.extensions.configure('android') {
+                      signingConfigs {
+                          release {
+                              storeFile = project.file(project.findProperty('GHOST_SIGNING_STORE'))
+                              storePassword = project.findProperty('GHOST_SIGNING_STORE_PASSWORD')
+                              keyAlias = project.findProperty('GHOST_SIGNING_KEY_ALIAS')
+                              keyPassword = project.findProperty('GHOST_SIGNING_KEY_PASSWORD')
+                          }
+                      }
+                      buildTypes {
+                          release {
+                              signingConfig = signingConfigs.release
+                          }
                       }
                   }
               }
