@@ -51,6 +51,19 @@ jobs:
             echo "Converted invalid SVG Android resource to PNG"
           fi
 
+      - name: Debug Kotlin source errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/PackManager.kt" \
+            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/Weather.kt" \
+            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/home/HomeScreen.kt" \
+            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/overlays/AppPopup.kt"; do
+            echo "===== $file ====="
+            nl -ba "$file" | sed -n '1,280p'
+          done
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
