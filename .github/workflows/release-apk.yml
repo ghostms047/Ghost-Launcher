@@ -123,7 +123,12 @@ jobs:
           KEYSTORE="$RUNNER_TEMP/ghost-release.jks"
           printf '%s' "$GHOST_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
           test -s "$KEYSTORE"
-          echo "GHOST_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+          {
+            echo "GHOST_KEYSTORE_FILE=$KEYSTORE"
+            echo "GHOST_KEYSTORE_PASSWORD=$GHOST_KEYSTORE_PASSWORD"
+            echo "GHOST_KEY_ALIAS=$GHOST_KEY_ALIAS"
+            echo "GHOST_KEY_PASSWORD=$GHOST_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         working-directory: ${{ env.GHOST_PROJECT_ROOT }}
