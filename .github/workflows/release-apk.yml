@@ -1,270 +1,76 @@
-name: Ghost Launcher — Release APK
+name: Android CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
+  pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 concurrency:
-  group: ghost-launcher-release
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Extract uploaded source archive
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf source
-          mkdir -p source
-          unzip -q GhostLauncher-source.zip -d source
-          ROOT="$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)"
-          if [[ -z "$ROOT" ]]; then
-            echo "ERROR: No Gradle settings file found in GhostLauncher-source.zip"
-            find source -maxdepth 3 -type f | head -100
+          rm -rf project
+          mkdir -p project
+          unzip -q GhostLauncher-source.zip -d project
+          ROOT="$(find project -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit | xargs -r dirname)"
+          if [ -z "$ROOT" ]; then
+            echo "No Gradle settings file found in GhostLauncher-source.zip"
             exit 1
           fi
-          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "GHOST_PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
           echo "Project root: $ROOT"
-          find "$ROOT" -maxdepth 3 -type f \( -name 'gradlew' -o -name 'gradle-wrapper.properties' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print
 
-      - name: Validate source resources
-        shell: bash
-        run: |
-          set -euo pipefail
-          SVG="$PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
-          if [[ -f "$SVG" ]]; then
-            echo "Ghost Launcher logo resource found; preserving it."
-            head -c 120 "$SVG" || true
-          fi
-
-      - name: Apply source compatibility fixes
-        shell: bash
-        run: |
-          set -euo pipefail
-          PACK="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/PackManager.kt"
-          WEATHER="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/Weather.kt"
-          HOME="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/home/HomeScreen.kt"
-          APPPOP="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/overlays/AppPopup.kt"
-          python3 - "$PACK" "$WEATHER" "$HOME" "$APPPOP" <<'PY'
-          from pathlib import Path
-          import sys
-          pack, weather, home, apppop = map(Path, sys.argv[1:])
-          s=pack.read_text()
-          s=s.replace('private fun loadTheme(packId: String): ThemeDefinition? = try {', 'private fun loadTheme(packId: String): ThemeDefinition? {\n        return try {')
-          s=s.replace('    } catch (_: Exception) { null }\n\n    fun themeId', '        } catch (_: Exception) { null }\n    }\n\n    fun themeId', 1)
-          pack.write_text(s)
-          s=weather.read_text()
-          s=s.replace('fun decode(s: String): WeatherData? = try {', 'fun decode(s: String): WeatherData? {\n            return try {')
-          s=s.replace('        } catch (_: Exception) { null }\n    }\n}', '            } catch (_: Exception) { null }\n        }\n    }\n}', 1)
-          weather.write_text(s)
-          s=home.read_text()
-          s=s.replace('import androidx.compose.foundation.layout.systemGestureExclusion\n','')
-          s=s.replace('                    .systemGestureExclusion(),', '                    ,')
-          home.write_text(s)
-          s=apppop.read_text()
-          s=s.replace('estimatedHeight = 6 * 48.dp + 12.dp', 'estimatedHeight = 300.dp')
-          apppop.write_text(s)
-          PY
-
-      - name: Normalize SVG logo for Android resources
-        shell: bash
-        run: |
-          set -euo pipefail
-          SVG="$PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
-          if [[ -f "$SVG" ]]; then
-            if ! command -v convert >/dev/null 2>&1; then
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq imagemagick
-            fi
-            convert "$SVG" "${SVG%.svg}.png"
-            rm -f "$SVG"
-            test -s "${SVG%.svg}.png"
-            echo "Converted launcher logo SVG to PNG while preserving the artwork."
-          fi
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
-          cache: gradle
+          java-version: 17
 
-      - name: Bootstrap Gradle
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          if [[ -x ./gradlew ]]; then
-            echo "GRADLE_CMD=$PWD/gradlew" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          GRADLE_VERSION=8.14.3
-          curl -fsSL --retry 5 --retry-delay 2 "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
-          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
-          echo "GRADLE_CMD=$RUNNER_TEMP/gradle/gradle-${GRADLE_VERSION}/bin/gradle" >> "$GITHUB_ENV"
-          chmod +x "$RUNNER_TEMP/gradle/gradle-${GRADLE_VERSION}/bin/gradle"
-          echo "Using bootstrapped Gradle $GRADLE_VERSION"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      - name: Prepare Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${ANDROID_HOME:?ANDROID_HOME is not set on the GitHub runner}"
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "ERROR: sdkmanager not found under $ANDROID_HOME/cmdline-tools"
-            exit 1
-          fi
-          echo "Using sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
 
-      - name: Detect Android SDK requirements
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          COMPILE_SDK="$(grep -RhoE 'compileSdk(Version)?[[:space:]]*[=:]?[[:space:]]*[0-9]+' . --include='*.gradle' --include='*.gradle.kts' | grep -Eo '[0-9]+' | tail -1 || true)"
-          if [[ -z "$COMPILE_SDK" ]]; then COMPILE_SDK=35; fi
-          echo "COMPILE_SDK=$COMPILE_SDK" >> "$GITHUB_ENV"
-          echo "Detected compileSdk=$COMPILE_SDK"
+      - name: Unit tests (core logic)
+        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
+        run: gradle :app:testDebugUnitTest --stacktrace
 
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0" "emulator" "system-images;android-30;google_apis;x86"
+      - name: Build debug APK
+        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
+        run: gradle :app:assembleDebug --stacktrace
 
-      - name: Validate persistent signing secrets
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.GHOST_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.GHOST_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.GHOST_KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.GHOST_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          [[ -n "$KEYSTORE_B64" ]] || { echo 'Missing GHOST_KEYSTORE_B64'; exit 1; }
-          [[ -n "$KEYSTORE_PASSWORD" ]] || { echo 'Missing GHOST_KEYSTORE_PASSWORD'; exit 1; }
-          [[ -n "$KEY_PASSWORD" ]] || { echo 'Missing GHOST_KEY_PASSWORD'; exit 1; }
-          [[ -n "$KEY_ALIAS" ]] || { echo 'Missing GHOST_KEY_ALIAS'; exit 1; }
-          mkdir -p "$RUNNER_TEMP/ghost-signing"
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ghost-signing/release.keystore"
-          keytool -list -keystore "$RUNNER_TEMP/ghost-signing/release.keystore" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
-          echo "SIGNING_STORE=$RUNNER_TEMP/ghost-signing/release.keystore" >> "$GITHUB_ENV"
-          echo "SIGNING_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "SIGNING_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          echo "SIGNING_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+      - name: Lint
+        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
+        run: gradle :app:lintDebug --stacktrace
+        continue-on-error: true
 
-      - name: Create temporary Gradle signing init script
-        shell: bash
-        run: |
-          cat > "$RUNNER_TEMP/ghost-signing/signing.init.gradle" <<'EOF'
-          gradle.beforeProject { project ->
-              project.pluginManager.withPlugin('com.android.application') {
-                  def android = project.extensions.getByName('android')
-                  def cfg = android.signingConfigs.findByName('ghostRelease')
-                  if (cfg == null) {
-                      cfg = android.signingConfigs.create('ghostRelease')
-                  }
-                  cfg.storeFile = project.file(project.findProperty('GHOST_SIGNING_STORE'))
-                  cfg.storePassword = project.findProperty('GHOST_SIGNING_STORE_PASSWORD')
-                  cfg.keyAlias = project.findProperty('GHOST_SIGNING_KEY_ALIAS')
-                  cfg.keyPassword = project.findProperty('GHOST_SIGNING_KEY_PASSWORD')
-                  android.buildTypes.getByName('release').signingConfig = cfg
-              }
-          }
-          EOF
-
-      - name: Run Gradle validation
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          "$GRADLE_CMD" --no-daemon --stacktrace tasks
-
-      - name: Build signed release APK
-        shell: bash
-        env:
-          GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          export GHOST_KEYSTORE_FILE="$SIGNING_STORE"
-          export GHOST_KEYSTORE_PASSWORD="$SIGNING_STORE_PASSWORD"
-          export GHOST_KEY_ALIAS="$SIGNING_KEY_ALIAS"
-          export GHOST_KEY_PASSWORD="$SIGNING_KEY_PASSWORD"
-          "$GRADLE_CMD" --no-daemon --stacktrace --init-script "$RUNNER_TEMP/ghost-signing/signing.init.gradle" \
-            -PGHOST_SIGNING_STORE="$SIGNING_STORE" \
-            -PGHOST_SIGNING_STORE_PASSWORD="$SIGNING_STORE_PASSWORD" \
-            -PGHOST_SIGNING_KEY_ALIAS="$SIGNING_KEY_ALIAS" \
-            -PGHOST_SIGNING_KEY_PASSWORD="$SIGNING_KEY_PASSWORD" \
-            clean assembleRelease
-
-      - name: Locate and verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="$(find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/release/*.apk' ! -name '*-unsigned.apk' | head -1)"
-          if [[ -z "$APK" ]]; then
-            APK="$(find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/release/*.apk' | head -1)"
-          fi
-          [[ -n "$APK" ]] || { echo 'ERROR: No release APK was produced'; exit 1; }
-          mkdir -p dist
-          cp "$APK" dist/Ghost-Launcher-release.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Ghost-Launcher-release.apk
-          sha256sum dist/Ghost-Launcher-release.apk | tee dist/SHA256SUMS.txt
-
-      - name: APK structural sanity check
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="dist/Ghost-Launcher-release.apk"
-          test -s "$APK"
-          unzip -t "$APK" >/dev/null
-          unzip -p "$APK" AndroidManifest.xml >/tmp/AndroidManifest.xml
-          unzip -p "$APK" classes.dex >/tmp/classes.dex
-          test -s /tmp/AndroidManifest.xml
-          test -s /tmp/classes.dex
-          echo "APK bytes: $(stat -c%s "$APK")"
-          echo "classes.dex bytes: $(stat -c%s /tmp/classes.dex)"
-          unzip -l "$APK" | grep -q 'AndroidManifest.xml'
-          unzip -l "$APK" | grep -q 'classes.dex'
-
-      - name: Final APK verification
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="dist/Ghost-Launcher-release.apk"
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt2"
-          "$APKSIGNER" verify --verbose "$APK"
-          "$APKSIGNER" verify --print-certs "$APK" | tee dist/APK-CERT.txt
-          EXPECTED="4dc2cad8c03673284b2607e058a086e613b7cd255d542953f89f9e97994b954a"
-          ACTUAL="$(sed -n 's/.*SHA-256 digest: //p' dist/APK-CERT.txt | tr -d ':' | tr '[:upper:]' '[:lower:]' | head -n1)"
-          test "$ACTUAL" = "$EXPECTED"
-          unzip -l "$APK" | grep -q "classes.dex"
-          unzip -l "$APK" | grep -q "resources.arsc"
-          echo "FINAL APK BYTES: $(stat -c%s "$APK")"
-          sha256sum "$APK" | tee dist/SHA256SUMS.txt
-
-      - name: Upload signed APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ghost-Launcher-release
-          path: |
-            dist/Ghost-Launcher-release.apk
-            dist/SHA256SUMS.txt
+          name: ghost-launcher-debug-apk
+          path: ${{ env.GHOST_PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            ${{ env.GHOST_PROJECT_ROOT }}/app/build/reports/**
+            ${{ env.GHOST_PROJECT_ROOT }}/app/build/test-results/**
+          if-no-files-found: ignore
