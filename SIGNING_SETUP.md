@@ -1,20 +1,22 @@
 # Ghost Launcher — Persistent APK Signing
 
-The release workflow is configured to use one persistent signing identity for future APK builds.
+The release workflow uses one persistent Android signing identity for future APK builds.
 
-Add these GitHub Actions repository secrets:
+GitHub Actions repository secrets used by `.github/workflows/release-apk.yml`:
 
-- GHOST_KEYSTORE_B64
-- GHOST_KEYSTORE_PASSWORD
-- GHOST_KEY_PASSWORD
-- GHOST_KEY_ALIAS
+- `GHOST_KEYSTORE_B64`
+- `GHOST_KEYSTORE_PASSWORD`
+- `GHOST_KEY_PASSWORD`
+- `GHOST_KEY_ALIAS`
 
-The signing certificate SHA-256 fingerprint is:
+Release key alias: `ghostms.047@gmail.com`
 
-A9:94:EE:2A:49:F6:60:34:A9:CD:A9:76:05:77:CD:80:A0:2E:DF:07:FB:C0:C1:4E:36:E3:AC:25:0C:89:13:F7
+Certificate SHA-256 fingerprint:
 
-Never commit the .jks file or its passwords to the repository.
+`4D:C2:CA:D8:C0:36:73:28:4B:26:07:E0:58:A0:86:E6:13:B7:CD:25:5D:54:29:53:F8:9F:9E:97:99:4B:95:4A`
 
-Once these secrets are configured, every release APK uses the same signing identity, so future versions with the same applicationId can update previous versions signed with this key.
+The certificate identity is `CN=ghostms.047@gmail.com, OU=Ghost Launcher, O=Ghost, L=Qom, C=IR`.
 
-If an older APK was already installed with a different signing key, Android cannot replace it with this key; that old installation must be removed once. After this persistent key is in use, keep it unchanged for all future releases.
+The private keystore is not committed to the repository. The workflow reconstructs it from the encrypted GitHub Actions secret at build time.
+
+Keep the signing secrets unchanged for all future releases. An Android update requires the same `applicationId` and the same signing certificate as the installed previous version.
