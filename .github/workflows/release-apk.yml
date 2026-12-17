@@ -48,6 +48,22 @@ jobs:
             head -c 120 "$SVG" || true
           fi
 
+      - name: Normalize SVG logo for Android resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          SVG="$PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
+          if [[ -f "$SVG" ]]; then
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq imagemagick
+            fi
+            convert "$SVG" "${SVG%.svg}.png"
+            rm -f "$SVG"
+            test -s "${SVG%.svg}.png"
+            echo "Converted launcher logo SVG to PNG while preserving the artwork."
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
