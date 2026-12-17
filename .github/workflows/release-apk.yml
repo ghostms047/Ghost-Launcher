@@ -38,77 +38,15 @@ jobs:
           echo "Project root: $ROOT"
           find "$ROOT" -maxdepth 3 -type f \( -name 'gradlew' -o -name 'gradle-wrapper.properties' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print
 
-      - name: Normalize Android vector assets
+      - name: Validate source resources
         shell: bash
         run: |
           set -euo pipefail
           SVG="$PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
           if [[ -f "$SVG" ]]; then
-            if command -v rsvg-convert >/dev/null 2>&1; then
-              rsvg-convert "$SVG" -o "${SVG%.svg}.png"
-              rm -f "$SVG"
-              echo "Converted SVG with rsvg-convert"
-            elif command -v convert >/dev/null 2>&1; then
-              convert "$SVG" "${SVG%.svg}.png"
-              rm -f "$SVG"
-              echo "Converted SVG with ImageMagick"
-            else
-              echo "No SVG converter is available; removing the unused invalid Android SVG resource"
-              rm -f "$SVG"
-            fi
+            echo "Ghost Launcher logo resource found; preserving it."
+            head -c 120 "$SVG" || true
           fi
-
-      - name: Debug Kotlin source errors
-        shell: bash
-        run: |
-          set -euo pipefail
-          for file in \
-            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/PackManager.kt" \
-            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/Weather.kt" \
-            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/home/HomeScreen.kt" \
-            "$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/overlays/AppPopup.kt"; do
-            echo "===== $file ====="
-            nl -ba "$file" | sed -n '1,280p'
-          done
-
-      - name: Apply Kotlin compatibility fixes
-        shell: bash
-        run: |
-          set -euo pipefail
-          PACK="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/PackManager.kt"
-          WEATHER="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/platform/Weather.kt"
-          HOME="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/home/HomeScreen.kt"
-          APPPOP="$PROJECT_ROOT/app/src/main/java/app/ghost/launcher/ui/overlays/AppPopup.kt"
-          python3 - "$PACK" "$WEATHER" "$HOME" "$APPPOP" <<'PY'
-          from pathlib import Path
-          import sys
-          pack, weather, home, apppop = map(Path, sys.argv[1:])
-          s=pack.read_text()
-          s=s.replace('private fun loadTheme(packId: String): ThemeDefinition? = try {', 'private fun loadTheme(packId: String): ThemeDefinition? {\n        return try {')
-          s=s.replace('    } catch (_: Exception) { null }\n\n    fun themeId', '        } catch (_: Exception) { null }\n    }\n\n    fun themeId', 1)
-          pack.write_text(s)
-          s=weather.read_text()
-          s=s.replace('fun decode(s: String): WeatherData? = try {', 'fun decode(s: String): WeatherData? {\n            return try {')
-          s=s.replace('        } catch (_: Exception) { null }\n    }\n}', '            } catch (_: Exception) { null }\n        }\n    }\n}', 1)
-          weather.write_text(s)
-          s=home.read_text()
-          s=s.replace('import androidx.compose.foundation.layout.systemGestureExclusion\n','')
-          s=s.replace('                    .systemGestureExclusion(),', '                    ,')
-          home.write_text(s)
-          s=apppop.read_text()
-          s=s.replace('estimatedHeight = 6 * 48.dp + 12.dp', 'estimatedHeight = 300.dp')
-          apppop.write_text(s)
-          print('Applied PackManager/Weather/AppPopup compatibility fixes and removed unsupported systemGestureExclusion.')
-          PY
-          echo "===== GhostPopup definition ====="
-          grep -R -n -A45 -B5 "fun GhostPopup" "$PROJECT_ROOT/app/src/main/java" || true
-
-      - name: Debug Android Gradle configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "===== app/build.gradle.kts ====="
-          nl -ba "$PROJECT_ROOT/app/build.gradle.kts" | sed -n '1,260p'
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -161,7 +99,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
 
       - name: Validate persistent signing secrets
         shell: bash
@@ -242,6 +180,43 @@ jobs:
           cp "$APK" dist/Ghost-Launcher-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Ghost-Launcher-release.apk
           sha256sum dist/Ghost-Launcher-release.apk | tee dist/SHA256SUMS.txt
+
+      - name: APK structural sanity check
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="dist/Ghost-Launcher-release.apk"
+          test -s "$APK"
+          unzip -t "$APK" >/dev/null
+          unzip -p "$APK" AndroidManifest.xml >/tmp/AndroidManifest.xml
+          unzip -p "$APK" classes.dex >/tmp/classes.dex
+          test -s /tmp/AndroidManifest.xml
+          test -s /tmp/classes.dex
+          echo "APK bytes: $(stat -c%s "$APK")"
+          echo "classes.dex bytes: $(stat -c%s /tmp/classes.dex)"
+          unzip -l "$APK" | grep -q 'AndroidManifest.xml'
+          unzip -l "$APK" | grep -q 'classes.dex'
+
+      - name: Runtime test on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          disable-animations: true
+          script: |
+            adb install -r dist/Ghost-Launcher-release.apk
+            adb shell am force-stop app.ghost.launcher
+            adb shell monkey -p app.ghost.launcher 1
+            sleep 8
+            if ! adb shell pidof app.ghost.launcher >/dev/null; then
+              echo "ERROR: Ghost Launcher process is not running after launch."
+              adb logcat -d -t 400 | grep -E "Ghost|FATAL EXCEPTION|AndroidRuntime" || true
+              exit 1
+            fi
+            echo "Ghost Launcher runtime launch test passed."
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
