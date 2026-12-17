@@ -88,7 +88,10 @@ jobs:
           s=s.replace('import androidx.compose.foundation.layout.systemGestureExclusion\n','')
           s=s.replace('                    .systemGestureExclusion(),', '                    ,')
           home.write_text(s)
-          print('Applied PackManager/Weather expression-body fixes and removed unsupported systemGestureExclusion.')
+          s=apppop.read_text()
+          s=s.replace('estimatedHeight = 6 * 48.dp + 12.dp', 'estimatedHeight = 300.dp')
+          apppop.write_text(s)
+          print('Applied PackManager/Weather/AppPopup compatibility fixes and removed unsupported systemGestureExclusion.')
           PY
           echo "===== GhostPopup definition ====="
           grep -R -n -A45 -B5 "fun GhostPopup" "$PROJECT_ROOT/app/src/main/java" || true
