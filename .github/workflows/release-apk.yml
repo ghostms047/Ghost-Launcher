@@ -32,6 +32,21 @@ jobs:
           echo "GHOST_PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
           echo "Project root: $ROOT"
 
+      - name: Normalize SVG logo for Android resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          SVG="$GHOST_PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.svg"
+          PNG="$GHOST_PROJECT_ROOT/app/src/main/res/drawable/ghost_launcher_logo.png"
+          if [ -f "$SVG" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq librsvg2-bin
+            rsvg-convert -o "$PNG" "$SVG"
+            rm "$SVG"
+            test -s "$PNG"
+            echo "Converted launcher logo to PNG."
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
