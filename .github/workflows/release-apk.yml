@@ -88,6 +88,21 @@ jobs:
           apppop.write_text(s)
           PY
 
+      - name: Preserve full release code and resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_GRADLE="$GHOST_PROJECT_ROOT/app/build.gradle.kts"
+          python3 - "$APP_GRADLE" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          s = s.replace('isMinifyEnabled = true', 'isMinifyEnabled = false', 1)
+          s = s.replace('isShrinkResources = true', 'isShrinkResources = false', 1)
+          p.write_text(s)
+          PY
+
       - name: Configure plugin repositories
         shell: bash
         run: |
