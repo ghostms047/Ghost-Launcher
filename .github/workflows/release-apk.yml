@@ -144,7 +144,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;35.0.0" "emulator" "system-images;android-33;google_apis;x86_64"
 
       - name: Validate persistent signing secrets
         shell: bash
@@ -245,12 +245,14 @@ jobs:
       - name: Runtime test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 33
           target: google_apis
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
           disable-animations: true
+          disable-linux-hw-accel: true
+          force-avd-creation: true
           script: |
             adb install -r dist/Ghost-Launcher-release.apk
             adb shell am force-stop app.ghost.launcher
