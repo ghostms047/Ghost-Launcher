@@ -103,6 +103,13 @@ jobs:
           echo "===== GhostPopup definition ====="
           grep -R -n -A45 -B5 "fun GhostPopup" "$PROJECT_ROOT/app/src/main/java" || true
 
+      - name: Debug Android Gradle configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "===== app/build.gradle.kts ====="
+          nl -ba "$PROJECT_ROOT/app/build.gradle.kts" | sed -n '1,260p'
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
