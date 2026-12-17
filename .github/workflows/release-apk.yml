@@ -17,44 +17,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract uploaded source archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf project
-          mkdir -p project
-          unzip -q GhostLauncher-source.zip -d project
-          ROOT="$(find project -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit | xargs -r dirname)"
-          if [ -z "$ROOT" ]; then
-            echo "No Gradle settings file found in GhostLauncher-source.zip"
-            exit 1
-          fi
-          echo "GHOST_PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
+      # Installs the platform + build-tools the project needs and accepts licenses.
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
+      # No gradle wrapper is committed, so use a pinned Gradle directly (AGP 8.7 needs Gradle >= 8.9).
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
 
       - name: Unit tests (core logic)
-        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
         run: gradle :app:testDebugUnitTest --stacktrace
 
       - name: Build debug APK
-        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Lint
-        working-directory: ${{ env.GHOST_PROJECT_ROOT }}
         run: gradle :app:lintDebug --stacktrace
         continue-on-error: true
 
@@ -62,7 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ghost-launcher-debug-apk
-          path: ${{ env.GHOST_PROJECT_ROOT }}/app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
       - name: Upload reports
@@ -71,6 +55,6 @@ jobs:
         with:
           name: reports
           path: |
-            ${{ env.GHOST_PROJECT_ROOT }}/app/build/reports/**
-            ${{ env.GHOST_PROJECT_ROOT }}/app/build/test-results/**
+            app/build/reports/**
+            app/build/test-results/**
           if-no-files-found: ignore
