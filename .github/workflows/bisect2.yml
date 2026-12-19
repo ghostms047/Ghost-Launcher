@@ -52,7 +52,6 @@ jobs:
                           s = s.replace('<queries>', '<uses-permission android:name="android.permission.USE_BIOMETRIC" tools:node="remove"/>\n<uses-permission android:name="android.permission.USE_FINGERPRINT" tools:node="remove"/>\n<queries>', 1)
           open(path, 'w', encoding='utf-8').write(s)
           PY
-          sed -i 's/^          //' "$RUNNER_TEMP/patch.py"
           build() { # id kinds label
             id="$1"; kinds="$2"; label="$3"
             rm -rf "$RUNNER_TEMP/work"; mkdir "$RUNNER_TEMP/work"
