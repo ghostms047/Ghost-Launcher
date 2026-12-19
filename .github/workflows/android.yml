@@ -1,0 +1,199 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_APPLICATION_ID: app.ghost.launcher
+  GRADLE_VERSION: "8.10.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The project may sit at the repo root, in a subfolder, or be bundled as a zip.
+      - name: Prepare project
+        id: prep
+        run: |
+          set -euo pipefail
+          found=$(find . -maxdepth 3 -name settings.gradle.kts -not -path './.git/*' | head -n1 || true)
+          if [ -z "$found" ]; then
+            zipf=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | head -n1 || true)
+            [ -n "$zipf" ] || { echo "::error::No settings.gradle.kts and no bundled project zip found"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/src"
+            unzip -q "$zipf" -d "$RUNNER_TEMP/src"
+            found=$(find "$RUNNER_TEMP/src" -maxdepth 3 -name settings.gradle.kts | head -n1 || true)
+            [ -n "$found" ] || { echo "::error::Zip does not contain settings.gradle.kts"; exit 1; }
+          fi
+          dir=$(cd "$(dirname "$found")" && pwd)
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $dir"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Convert SVG resources (only if any exist)
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: |
+          set -euo pipefail
+          if find app/src -path '*/res/*' -name '*.svg' | grep -q .; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+            python3 tools/convert_svgs.py .
+          else
+            echo "No SVG files in res/"
+          fi
+
+      - name: Validate resources
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: python3 tools/validate_resources.py .
+
+      - name: Validate Gradle configuration
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: python3 tools/validate_gradle.py .
+
+      - name: Unit tests
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: gradle --stacktrace :app:testDebugUnitTest
+
+      - name: Build debug APK
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: gradle --stacktrace :app:assembleDebug
+
+      # Lint is advisory: it reports style/compat findings that must not block shipping a launcher fix.
+      # Compilation, tests, signing and APK verification above and below ARE blocking.
+      - name: Lint (advisory)
+        working-directory: ${{ steps.prep.outputs.dir }}
+        continue-on-error: true
+        run: gradle :app:lintDebug
+
+      - name: Check signing secrets
+        id: secrets
+        env:
+          B64: ${{ secrets.GHOST_KEYSTORE_B64 }}
+          SP: ${{ secrets.GHOST_KEYSTORE_PASSWORD }}
+          KP: ${{ secrets.GHOST_KEY_PASSWORD }}
+          KA: ${{ secrets.GHOST_KEY_ALIAS }}
+        run: |
+          if [ -n "$B64" ] && [ -n "$SP" ] && [ -n "$KP" ] && [ -n "$KA" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "::notice::Signing secrets are unavailable on pull requests; release build skipped."
+            else
+              echo "::error::Signing secrets GHOST_KEYSTORE_B64 / GHOST_KEYSTORE_PASSWORD / GHOST_KEY_PASSWORD / GHOST_KEY_ALIAS are not all set."
+              exit 1
+            fi
+          fi
+
+      - name: Build signed release APK
+        if: steps.secrets.outputs.present == 'true'
+        working-directory: ${{ steps.prep.outputs.dir }}
+        env:
+          B64: ${{ secrets.GHOST_KEYSTORE_B64 }}
+          GHOST_KEYSTORE_PASSWORD: ${{ secrets.GHOST_KEYSTORE_PASSWORD }}
+          GHOST_KEY_PASSWORD: ${{ secrets.GHOST_KEY_PASSWORD }}
+          GHOST_KEY_ALIAS: ${{ secrets.GHOST_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          ks="$RUNNER_TEMP/ghost-release.jks"
+          printf '%s' "$B64" | base64 -d > "$ks"
+          [ -s "$ks" ] || { echo "::error::Decoded keystore is empty"; exit 1; }
+          export GHOST_KEYSTORE_PATH="$ks"
+          gradle --stacktrace :app:assembleRelease
+          rm -f "$ks"
+
+      - name: Collect and verify APKs
+        working-directory: ${{ steps.prep.outputs.dir }}
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.GHOST_EXPECTED_CERT_SHA256 }}
+          RELEASE_EXPECTED: ${{ steps.secrets.outputs.present }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist
+          dbg=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
+          [ -n "$dbg" ] || { echo "::error::Debug APK missing"; exit 1; }
+          cp "$dbg" dist/Ghost-Launcher-debug.apk
+
+          check() { # file expected_id
+            f="$1"; id="$2"
+            [ -s "$f" ] || { echo "::error::$f is empty"; exit 1; }
+            "$BT/aapt2" dump badging "$f" > "$RUNNER_TEMP/badging.txt" || { echo "::error::$f cannot be parsed"; exit 1; }
+            grep -q "^package: name='$id'" "$RUNNER_TEMP/badging.txt" || { echo "::error::$f: package is not $id"; head -n1 "$RUNNER_TEMP/badging.txt"; exit 1; }
+            grep -q "versionCode='[0-9]\+'" "$RUNNER_TEMP/badging.txt" || { echo "::error::$f: versionCode missing"; exit 1; }
+            grep -q "versionName='[^']\+'" "$RUNNER_TEMP/badging.txt" || { echo "::error::$f: versionName missing"; exit 1; }
+            head -n1 "$RUNNER_TEMP/badging.txt"
+          }
+          check dist/Ghost-Launcher-debug.apk "${EXPECTED_APPLICATION_ID}.debug"
+
+          if [ "$RELEASE_EXPECTED" = "true" ]; then
+            rel=$(find app/build/outputs/apk/release -name '*.apk' | head -n1)
+            [ -n "$rel" ] || { echo "::error::Release APK missing"; exit 1; }
+            cp "$rel" dist/Ghost-Launcher-release.apk
+            check dist/Ghost-Launcher-release.apk "$EXPECTED_APPLICATION_ID"
+            "$BT/apksigner" verify --verbose --print-certs dist/Ghost-Launcher-release.apk | tee "$RUNNER_TEMP/sign.txt"
+            grep -q "Verifies" "$RUNNER_TEMP/sign.txt" || { echo "::error::APK signature did not verify"; exit 1; }
+            sha=$(grep -m1 "certificate SHA-256 digest" "$RUNNER_TEMP/sign.txt" | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')
+            [ -n "$sha" ] || { echo "::error::No signing certificate found (unsigned APK?)"; exit 1; }
+            echo "Release certificate SHA-256: $sha"
+            # Update compatibility: same key as installed builds. Set repo variable GHOST_EXPECTED_CERT_SHA256 to enforce.
+            if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+              want=$(echo "$EXPECTED_CERT_SHA256" | tr -d ' :' | tr 'A-F' 'a-f')
+              [ "$sha" = "$want" ] || { echo "::error::Signing certificate differs from GHOST_EXPECTED_CERT_SHA256; updates over installed builds would fail"; exit 1; }
+            else
+              echo "::notice::GHOST_EXPECTED_CERT_SHA256 not set; key continuity not enforced. Set it to $sha after your first release."
+            fi
+          fi
+          ls -l dist
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghost-Launcher-debug.apk
+          path: ${{ steps.prep.outputs.dir }}/dist/Ghost-Launcher-debug.apk
+          if-no-files-found: error
+
+      - name: Upload release APK
+        if: steps.secrets.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghost-Launcher-release.apk
+          path: ${{ steps.prep.outputs.dir }}/dist/Ghost-Launcher-release.apk
+          if-no-files-found: error
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            ${{ steps.prep.outputs.dir }}/**/build/reports/
+            ${{ steps.prep.outputs.dir }}/**/build/test-results/
+          if-no-files-found: ignore
