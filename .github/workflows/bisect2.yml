@@ -1,0 +1,80 @@
+name: Install bisect round 2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  bisect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare project
+        id: prep
+        run: |
+          set -euo pipefail
+          found=$(find . -maxdepth 3 -name settings.gradle.kts -not -path './.git/*' | head -n1 || true)
+          if [ -z "$found" ]; then
+            zipf=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | head -n1)
+            mkdir -p "$RUNNER_TEMP/src"; unzip -q "$zipf" -d "$RUNNER_TEMP/src"
+            found=$(find "$RUNNER_TEMP/src" -maxdepth 3 -name settings.gradle.kts | head -n1)
+          fi
+          echo "dir=$(cd "$(dirname "$found")" && pwd)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with: { packages: "platform-tools platforms;android-35 build-tools;35.0.0" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
+
+      - name: Build variants (each removes one suspect from the manifest)
+        env:
+          PROJ: ${{ steps.prep.outputs.dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cat > "$RUNNER_TEMP/patch.py" <<'PY'
+          import re, sys
+          path, kinds = sys.argv[1], sys.argv[2].split(',')
+          s = open(path, encoding='utf-8').read()
+          def drop_service(cls):
+              global s
+              s = re.sub(r'<service\b(?:(?!</service>).)*?' + cls + r'.*?</service>', '', s, flags=re.S)
+          for k in kinds:
+              if k == 'acc': drop_service('GhostAccessibilityService')
+              elif k == 'notif': drop_service('GhostNotificationService')
+              elif k.startswith('perm='):
+                  for p in k[5:].split('+'):
+                      s = re.sub(r'<uses-permission\b[^>]*?android\.permission\.' + p + r'"[^>]*?/>', '', s, flags=re.S)
+                      if p == 'BIOMETRIC':
+                          s = s.replace('<queries>', '<uses-permission android:name="android.permission.USE_BIOMETRIC" tools:node="remove"/>\n<uses-permission android:name="android.permission.USE_FINGERPRINT" tools:node="remove"/>\n<queries>', 1)
+          open(path, 'w', encoding='utf-8').write(s)
+          PY
+          sed -i 's/^          //' "$RUNNER_TEMP/patch.py"
+          build() { # id kinds label
+            id="$1"; kinds="$2"; label="$3"
+            rm -rf "$RUNNER_TEMP/work"; mkdir "$RUNNER_TEMP/work"
+            (cd "$PROJ" && tar --exclude=build --exclude=.gradle -cf - .) | tar -xf - -C "$RUNNER_TEMP/work"
+            cd "$RUNNER_TEMP/work"
+            sed -i "s/\"\.debug\"/\".u$id\"/" app/build.gradle.kts
+            python3 "$RUNNER_TEMP/patch.py" app/src/main/AndroidManifest.xml "$kinds"
+            gradle -q :app:assembleDebug
+            cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/out/Round2-$id-$label.apk"
+            cd "$GITHUB_WORKSPACE"
+          }
+          build 1 acc no-accessibility-service
+          build 2 notif no-notification-service
+          build 3 perm=PACKAGE_USAGE_STATS no-usage-stats
+          build 4 perm=INTERNET no-internet
+          build 5 perm=REQUEST_DELETE_PACKAGES+EXPAND_STATUS_BAR no-delete-and-expand
+          build 6 perm=ACCESS_COARSE_LOCATION no-location
+          build 7 perm=BIOMETRIC no-biometric
+          ls -l "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bisect2-apks
+          path: ${{ runner.temp }}/out/*.apk
+          if-no-files-found: error
