@@ -1,0 +1,77 @@
+name: Install bisect round 4
+
+on:
+  workflow_dispatch:
+
+jobs:
+  bisect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare project
+        id: prep
+        run: |
+          set -euo pipefail
+          found=$(find . -maxdepth 3 -name settings.gradle.kts -not -path './.git/*' | head -n1 || true)
+          if [ -z "$found" ]; then
+            zipf=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | head -n1)
+            mkdir -p "$RUNNER_TEMP/src"; unzip -q "$zipf" -d "$RUNNER_TEMP/src"
+            found=$(find "$RUNNER_TEMP/src" -maxdepth 3 -name settings.gradle.kts | head -n1)
+          fi
+          echo "dir=$(cd "$(dirname "$found")" && pwd)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with: { packages: "platform-tools platforms;android-35 build-tools;35.0.0" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
+
+      - name: Build variants (each keeps a subset of permissions)
+        env:
+          PROJ: ${{ steps.prep.outputs.dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cat > "$RUNNER_TEMP/patch.py" <<'PY'
+          import re, sys
+          path, names = sys.argv[1], sys.argv[2].split('+')
+          s = open(path, encoding='utf-8').read()
+          s = re.sub(r'<uses-permission\b[^>]*?/>', '', s, flags=re.S)
+          add = ''
+          if 'BIOMETRIC' not in names:
+              add += '<uses-permission android:name="android.permission.USE_BIOMETRIC" tools:node="remove"/>\n'
+              add += '<uses-permission android:name="android.permission.USE_FINGERPRINT" tools:node="remove"/>\n'
+          for n in names:
+              if n != 'BIOMETRIC':
+                  add += '<uses-permission android:name="android.permission.%s" tools:ignore="ProtectedPermissions"/>\n' % n
+          s = s.replace('<queries>', add + '<queries>', 1)
+          open(path, 'w', encoding='utf-8').write(s)
+          PY
+          build() { # id kinds label
+            id="$1"; kinds="$2"; label="$3"
+            rm -rf "$RUNNER_TEMP/work"; mkdir "$RUNNER_TEMP/work"
+            (cd "$PROJ" && tar --exclude=build --exclude=.gradle -cf - .) | tar -xf - -C "$RUNNER_TEMP/work"
+            cd "$RUNNER_TEMP/work"
+            sed -i "s/\"\.debug\"/\".w$id\"/" app/build.gradle.kts
+            python3 "$RUNNER_TEMP/patch.py" app/src/main/AndroidManifest.xml "$kinds"
+            gradle -q :app:assembleDebug
+            cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/out/Round4-$id-$label.apk"
+            cd "$GITHUB_WORKSPACE"
+          }
+          build 1 INTERNET+VIBRATE+ACCESS_COARSE_LOCATION+REQUEST_DELETE_PACKAGES+EXPAND_STATUS_BAR no-usage-no-bio
+          build 2 INTERNET+VIBRATE+ACCESS_COARSE_LOCATION+REQUEST_DELETE_PACKAGES+PACKAGE_USAGE_STATS no-expand-no-bio
+          build 3 INTERNET+VIBRATE+ACCESS_COARSE_LOCATION+EXPAND_STATUS_BAR+PACKAGE_USAGE_STATS no-delete-no-bio
+          build 4 INTERNET+VIBRATE+REQUEST_DELETE_PACKAGES+EXPAND_STATUS_BAR+PACKAGE_USAGE_STATS no-location-no-bio
+          build 5 VIBRATE+ACCESS_COARSE_LOCATION+REQUEST_DELETE_PACKAGES+EXPAND_STATUS_BAR+PACKAGE_USAGE_STATS no-internet-no-bio
+          build 6 INTERNET+ACCESS_COARSE_LOCATION+REQUEST_DELETE_PACKAGES+EXPAND_STATUS_BAR+PACKAGE_USAGE_STATS no-vibrate-no-bio
+          build 7 INTERNET+VIBRATE+ACCESS_COARSE_LOCATION+PACKAGE_USAGE_STATS only-4-perms
+          ls -l "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bisect4-apks
+          path: ${{ runner.temp }}/out/*.apk
+          if-no-files-found: error
